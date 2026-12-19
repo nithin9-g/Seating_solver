@@ -775,6 +775,8 @@ export default function App() {
               <div className="flex items-center gap-1.5 rounded-full border border-slate-700/90 bg-slate-900/95 pl-2.5 pr-1 py-0.5">
                 <Calendar className="h-3 w-3 shrink-0 text-amber-400" />
                 <select
+                  id="event-switcher-select"
+                  name="eventId"
                   aria-label="Select event"
                   value={activeEventId}
                   disabled={!!busyAction}

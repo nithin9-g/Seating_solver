@@ -255,9 +255,9 @@ class DynamoEventStore:
         scan_kwargs: dict[str, Any] = {
             "ProjectionExpression": (
                 "eventId, #n, tableCount, seatsPerTable, "
-                "metrics.seatedCount, metrics.harmonyScore, metrics.totalCapacity, updatedAt"
+                "#m.seatedCount, #m.harmonyScore, #m.totalCapacity, updatedAt"
             ),
-            "ExpressionAttributeNames": {"#n": "name"},
+            "ExpressionAttributeNames": {"#n": "name", "#m": "metrics"},
         }
         while True:
             resp = self._table.scan(**scan_kwargs)
