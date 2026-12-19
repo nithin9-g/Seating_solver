@@ -1,0 +1,88 @@
+{
+  "Comment": "Shaadi Seating Solver orchestration workflow (Validate -> Optimize -> Persist)",
+  "StartAt": "ValidateInput",
+  "States": {
+    "ValidateInput": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS_REGION}:${AWS_ACCOUNT_ID}:function:shaadi-seating-solver",
+      "Parameters": {
+        "action": "validate",
+        "eventId.$": "$.eventId",
+        "mode.$": "$.mode",
+        "message.$": "$.message",
+        "saIterations": 2000
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "HandleOptimizationError"
+        }
+      ],
+      "Next": "OptimizeSeating"
+    },
+    "OptimizeSeating": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS_REGION}:${AWS_ACCOUNT_ID}:function:shaadi-seating-solver",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "HandleOptimizationError"
+        }
+      ],
+      "Next": "PersistPlan"
+    },
+    "PersistPlan": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS_REGION}:${AWS_ACCOUNT_ID}:function:shaadi-seating-solver",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "VersionConflictError",
+            "Lambda.ServiceException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "HandleOptimizationError"
+        }
+      ],
+      "End": true
+    },
+    "HandleOptimizationError": {
+      "Type": "Fail",
+      "Error": "SeatingOptimizationFailed",
+      "Cause": "Validation, optimization, or DynamoDB persistence failed. Inspect $.error for details."
+    }
+  }
+}
