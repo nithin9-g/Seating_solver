@@ -176,7 +176,7 @@ export default function App() {
         setState(data)
         syncEventSummary(data)
       } catch (err) {
-        handleApiError(err, `Unable to reach API at ${api.baseUrl}: `)
+        handleApiError(err, 'Unable to reach the server: ')
       } finally {
         setLoading(false)
       }
@@ -856,12 +856,6 @@ export default function App() {
                     <div className="flex items-center justify-between rounded-lg bg-slate-950/70 px-2.5 py-1.5">
                       <span>Revision</span>
                       <span className="font-mono text-slate-200">v{state?.version ?? 0}</span>
-                    </div>
-                    <div className="rounded-lg bg-slate-950/70 px-2.5 py-1.5">
-                      <span className="block text-[10px] text-slate-500">API Endpoint</span>
-                      <span className="block truncate font-mono text-[10px] text-slate-300">
-                        {api.baseUrl}
-                      </span>
                     </div>
                     <button
                       type="button"
