@@ -93,7 +93,7 @@ export default function MetricsBar({ metrics, canOpenDiff, onOpenDiff }) {
         sub={
           m.totalGuests
             ? `${m.totalGuests} total RSVPs · ${m.lockedTablesCount || 0} locked`
-            : 'Load sample data or upload CSV'
+            : 'Load guest data or upload CSV'
         }
         tooltip={`${seated} of ${m.totalGuests || 0} guests seated across ${cap} hall seats (${buffer} open buffer seats).`}
         icon={Users}

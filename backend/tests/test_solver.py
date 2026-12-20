@@ -188,15 +188,19 @@ class ShaadiSeatingTests(unittest.TestCase):
             "Kapoor Family,5,0,1,true,Malhotra",
             "Malhotra Family,4,2,0,false,",
         ])
-        resp = lambda_handler(_http_event("POST", "/import-csv", {"csv": csv_text}))
+        resp = lambda_handler(_http_event("POST", "/import-csv", {"csv": csv_text, "fileName": "rivals.csv"}))
         self.assertEqual(resp["statusCode"], 200, resp["body"])
         data = json.loads(resp["body"])
 
-        # Summary & metrics
+        # Summary & metrics: CSV upload stages empty tables (0/400) until Run Auto-Solver
         self.assertEqual(data["importSummary"]["families_count"], 4)
         self.assertEqual(data["importSummary"]["guests_count"], 16)
-        self.assertEqual(data["metrics"]["seatedCount"], 16)
-        self.assertEqual(data["metrics"]["hardViolations"], 0)
+        self.assertEqual(data["metrics"]["totalGuests"], 16)
+        self.assertEqual(data["metrics"]["seatedCount"], 0)
+        self.assertEqual(data["metrics"]["unseatedCount"], 16)
+        self.assertEqual(data["assignments"], {})
+        self.assertTrue(data["hasCustomCsv"])
+        self.assertEqual(data["sourceFileName"], "rivals.csv")
         self.assertEqual(len(data["tables"]), 40)
         self.assertGreaterEqual(data["version"], 1)
 
@@ -224,8 +228,15 @@ class ShaadiSeatingTests(unittest.TestCase):
         for g in verma:
             self.assertTrue(sharma_ids.issubset(set(g["avoid_guest_ids"])))
 
-        # Ensure Sharma & Verma never share a table
-        self.assertTrue({g["table_id"] for g in sharma}.isdisjoint({g["table_id"] for g in verma}))
+        # Solve assigns all 16 guests and keeps Sharma & Verma apart
+        r_solve = lambda_handler(_http_event("POST", "/solve", {"mode": "FULL"}))
+        self.assertEqual(r_solve["statusCode"], 200, r_solve["body"])
+        solved = json.loads(r_solve["body"])
+        self.assertEqual(solved["metrics"]["seatedCount"], 16)
+        self.assertEqual(solved["metrics"]["hardViolations"], 0)
+        sharma_solved = [g for g in solved["guests"] if g["family_name"] == "Sharma Family"]
+        verma_solved = [g for g in solved["guests"] if g["family_name"] == "Verma Family"]
+        self.assertTrue({g["table_id"] for g in sharma_solved}.isdisjoint({g["table_id"] for g in verma_solved}))
 
     def test_import_csv_validation_errors_and_capacity_guardrail(self) -> None:
         # Missing required header
@@ -500,10 +511,10 @@ class ShaadiSeatingTests(unittest.TestCase):
         self.assertEqual(state_a["metrics"]["hardViolations"], 0)
         self.assertTrue(all(len(t["seat_guest_ids"]) <= 6 for t in state_a["tables"]))
 
-        # Seed fails on small event (385 > 16 seats) instead of overwriting layout
+        # Load guest data on a custom event without uploaded CSV returns a clear 400 error
         r_seed_fail = lambda_handler(_http_event("POST", "/seed", {"eventId": id_b}))
         self.assertEqual(r_seed_fail["statusCode"], 400)
-        self.assertIn("Capacity exceeded", json.loads(r_seed_fail["body"])["error"])
+        self.assertIn("Guest data is not uploaded", json.loads(r_seed_fail["body"])["error"])
 
         # CSV import exceeding Event B capacity (18 > 16) fails dynamically
         big_csv = "family_name,total_guests,elderly_count,wheelchair_count,is_vip,avoid_families\nBigFam,18,0,0,false,\n"
@@ -511,13 +522,21 @@ class ShaadiSeatingTests(unittest.TestCase):
         self.assertEqual(r_csv_fail["statusCode"], 400)
         self.assertIn("16-seat", json.loads(r_csv_fail["body"])["error"])
 
-        # CSV import within Event B capacity preserves Event B's 4 tables x 4 seats
+        # CSV import within Event B capacity stages Event B's 4 tables x 4 seats empty (0/16) until solve
         ok_csv = "family_name,total_guests,elderly_count,wheelchair_count,is_vip,avoid_families\nMehta,4,0,0,true,\nJain,4,1,0,false,\n"
-        r_csv_ok = lambda_handler(_http_event("POST", "/import-csv", {"eventId": id_b, "csv": ok_csv}))
+        r_csv_ok = lambda_handler(_http_event("POST", "/import-csv", {"eventId": id_b, "csv": ok_csv, "fileName": "haldi.csv"}))
         self.assertEqual(r_csv_ok["statusCode"], 200, r_csv_ok["body"])
-        state_b = json.loads(r_csv_ok["body"])
-        self.assertEqual(len(state_b["tables"]), 4)
-        self.assertEqual(state_b["metrics"]["totalCapacity"], 16)
+        staged_b = json.loads(r_csv_ok["body"])
+        self.assertEqual(len(staged_b["tables"]), 4)
+        self.assertEqual(staged_b["metrics"]["totalCapacity"], 16)
+        self.assertEqual(staged_b["metrics"]["totalGuests"], 8)
+        self.assertEqual(staged_b["metrics"]["seatedCount"], 0)
+        self.assertTrue(staged_b["hasCustomCsv"])
+        self.assertEqual(staged_b["sourceFileName"], "haldi.csv")
+
+        r_solve_b = lambda_handler(_http_event("POST", "/solve", {"eventId": id_b, "mode": "FULL"}))
+        self.assertEqual(r_solve_b["statusCode"], 200, r_solve_b["body"])
+        state_b = json.loads(r_solve_b["body"])
         self.assertEqual(state_b["metrics"]["seatedCount"], 8)
         self.assertEqual(state_b["metrics"]["hardViolations"], 0)
 
@@ -543,6 +562,132 @@ class ShaadiSeatingTests(unittest.TestCase):
         self.assertEqual(by_id[id_b]["tableCount"], 4)
         self.assertEqual(by_id[id_b]["seatsPerTable"], 4)
         self.assertEqual(by_id[id_b]["seatedCount"], 8)
+
+    def test_seed_resets_to_clean_empty_tables_then_solve_assigns_guests(self) -> None:
+        # 1. Seed shaadi-2026 -> Solve -> lock table & convert general table to warm_zone
+        r_seed_1 = lambda_handler(_http_event("POST", "/seed"))
+        self.assertEqual(r_seed_1["statusCode"], 200, r_seed_1["body"])
+        s_seed_1 = json.loads(r_seed_1["body"])
+        self.assertEqual(s_seed_1["metrics"]["seatedCount"], 0)
+        self.assertEqual(s_seed_1["metrics"]["totalCapacity"], 400)
+        self.assertEqual(s_seed_1["metrics"]["totalGuests"], 385)
+        self.assertEqual(s_seed_1["dataSource"], "sample")
+
+        r_solve_1 = lambda_handler(_http_event("POST", "/solve", {"mode": "FULL"}))
+        self.assertEqual(r_solve_1["statusCode"], 200, r_solve_1["body"])
+        self.assertEqual(json.loads(r_solve_1["body"])["metrics"]["seatedCount"], 385)
+
+        lambda_handler(_http_event("POST", "/toggle-lock", {"tableId": "T01", "is_locked": True}))
+        lambda_handler(_http_event("POST", "/convert-zone", {"tableId": "T20", "zone": "warm_zone"}))
+
+        # 2. Reload guest data -> tables return to clean canonical empty zones (0/400)
+        r_seed_2 = lambda_handler(_http_event("POST", "/seed"))
+        self.assertEqual(r_seed_2["statusCode"], 200, r_seed_2["body"])
+        s_seed_2 = json.loads(r_seed_2["body"])
+        self.assertEqual(s_seed_2["metrics"]["seatedCount"], 0)
+        self.assertEqual(s_seed_2["metrics"]["totalCapacity"], 400)
+        self.assertEqual(s_seed_2["metrics"]["totalGuests"], 385)
+        self.assertEqual(s_seed_2["assignments"], {})
+        self.assertTrue(all(t["seat_guest_ids"] == [] and not t["is_locked"] for t in s_seed_2["tables"]))
+        self.assertTrue(all(not t.get("portable_heater_added") for t in s_seed_2["tables"]))
+        zones = {
+            z: sum(1 for t in s_seed_2["tables"] if t["zone"] == z)
+            for z in ("stage_view", "warm_zone", "accessible", "general")
+        }
+        self.assertEqual(zones, {"stage_view": 8, "warm_zone": 7, "accessible": 4, "general": 21})
+
+        # 3. Run Auto-Solver -> assigns all 385 guests
+        r_solve_2 = lambda_handler(_http_event("POST", "/solve", {"mode": "FULL"}))
+        self.assertEqual(r_solve_2["statusCode"], 200, r_solve_2["body"])
+        s_solve_2 = json.loads(r_solve_2["body"])
+        self.assertEqual(s_solve_2["metrics"]["seatedCount"], 385)
+        self.assertEqual(s_solve_2["metrics"]["hardViolations"], 0)
+
+    def test_csv_upload_then_seed_reloads_user_csv_empty_then_solve(self) -> None:
+        # Custom event starts without CSV -> /seed rejects with clear message
+        r_ev = lambda_handler(_http_event("POST", "/events", {
+            "name": "Reception",
+            "tableCount": 10,
+            "seatsPerTable": 8,
+        }))
+        self.assertEqual(r_ev["statusCode"], 201, r_ev["body"])
+        ev_id = json.loads(r_ev["body"])["eventId"]
+
+        r_no_csv = lambda_handler(_http_event("POST", "/seed", {"eventId": ev_id}))
+        self.assertEqual(r_no_csv["statusCode"], 400)
+        self.assertIn("Guest data is not uploaded", json.loads(r_no_csv["body"])["error"])
+
+        # Upload CSV -> lands at 0/80 empty tables, stores CSV source
+        csv_text = "\n".join([
+            "family_name,total_guests,elderly_count,wheelchair_count,is_vip,avoid_families",
+            "Kulkarni,6,2,0,true,Deshmukh",
+            "Deshmukh,5,0,1,false,",
+            "Bhatt,5,1,0,false,",
+        ])
+        r_imp = lambda_handler(_http_event("POST", "/import-csv", {
+            "eventId": ev_id,
+            "csv": csv_text,
+            "fileName": "my_guests.csv",
+        }))
+        self.assertEqual(r_imp["statusCode"], 200, r_imp["body"])
+        s_imp = json.loads(r_imp["body"])
+        self.assertEqual(s_imp["metrics"]["totalCapacity"], 80)
+        self.assertEqual(s_imp["metrics"]["totalGuests"], 16)
+        self.assertEqual(s_imp["metrics"]["seatedCount"], 0)
+        self.assertEqual(s_imp["assignments"], {})
+        self.assertTrue(s_imp["hasCustomCsv"])
+        self.assertEqual(s_imp["sourceFileName"], "my_guests.csv")
+
+        # Solve, lock a table, convert a zone -> CSV metadata stays intact
+        r_solve_1 = lambda_handler(_http_event("POST", "/solve", {"eventId": ev_id, "mode": "FULL"}))
+        self.assertEqual(r_solve_1["statusCode"], 200, r_solve_1["body"])
+        s_solve_1 = json.loads(r_solve_1["body"])
+        self.assertEqual(s_solve_1["metrics"]["seatedCount"], 16)
+        self.assertTrue(s_solve_1["hasCustomCsv"])
+        self.assertEqual(s_solve_1["sourceFileName"], "my_guests.csv")
+
+        lambda_handler(_http_event("POST", "/toggle-lock", {"eventId": ev_id, "tableId": "T01", "is_locked": True}))
+        gen_tid = next(t["tableId"] for t in s_solve_1["tables"] if t["zone"] == "general")
+        lambda_handler(_http_event("POST", "/convert-zone", {"eventId": ev_id, "tableId": gen_tid, "zone": "warm_zone"}))
+
+        # Click Load guest data -> reloads the SAME user CSV onto clean empty tables (0/80)
+        r_reload = lambda_handler(_http_event("POST", "/seed", {"eventId": ev_id}))
+        self.assertEqual(r_reload["statusCode"], 200, r_reload["body"])
+        s_reload = json.loads(r_reload["body"])
+        self.assertEqual(s_reload["dataSource"], "csv")
+        self.assertTrue(s_reload["hasCustomCsv"])
+        self.assertEqual(s_reload["sourceFileName"], "my_guests.csv")
+        self.assertEqual(s_reload["metrics"]["totalGuests"], 16)
+        self.assertEqual(s_reload["metrics"]["seatedCount"], 0)
+        self.assertEqual(s_reload["metrics"]["totalCapacity"], 80)
+        self.assertEqual(s_reload["assignments"], {})
+        self.assertEqual({g["family_name"] for g in s_reload["guests"]}, {"Kulkarni", "Deshmukh", "Bhatt"})
+        self.assertTrue(all(t["seat_guest_ids"] == [] and not t["is_locked"] for t in s_reload["tables"]))
+        self.assertTrue(all(not t.get("portable_heater_added") for t in s_reload["tables"]))
+
+        # Run Auto-Solver -> seats the reloaded CSV guests cleanly
+        r_solve_2 = lambda_handler(_http_event("POST", "/solve", {"eventId": ev_id, "mode": "FULL"}))
+        self.assertEqual(r_solve_2["statusCode"], 200, r_solve_2["body"])
+        s_solve_2 = json.loads(r_solve_2["body"])
+        self.assertEqual(s_solve_2["metrics"]["seatedCount"], 16)
+        self.assertEqual(s_solve_2["metrics"]["hardViolations"], 0)
+
+        # Default shaadi-2026 event also reloads its uploaded CSV instead of falling back to 385 sample guests
+        r_default_imp = lambda_handler(_http_event("POST", "/import-csv", {
+            "csv": csv_text,
+            "fileName": "shaadi_custom.csv",
+        }))
+        self.assertEqual(r_default_imp["statusCode"], 200, r_default_imp["body"])
+        self.assertEqual(json.loads(r_default_imp["body"])["metrics"]["seatedCount"], 0)
+
+        r_default_reload = lambda_handler(_http_event("POST", "/seed"))
+        self.assertEqual(r_default_reload["statusCode"], 200, r_default_reload["body"])
+        s_default_reload = json.loads(r_default_reload["body"])
+        self.assertEqual(s_default_reload["dataSource"], "csv")
+        self.assertEqual(s_default_reload["sourceFileName"], "shaadi_custom.csv")
+        self.assertEqual(s_default_reload["metrics"]["totalGuests"], 16)
+        self.assertEqual(s_default_reload["metrics"]["seatedCount"], 0)
+        self.assertEqual(s_default_reload["metrics"]["totalCapacity"], 400)
 
 
 if __name__ == "__main__":

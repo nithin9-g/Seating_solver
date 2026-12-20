@@ -336,6 +336,9 @@ function TableCard({
 export default function HallFloorPlan({
   tables,
   guestsById,
+  totalGuests = 0,
+  seatedCount = 0,
+  totalCapacity = 0,
   modifiedTableIds,
   searchQuery,
   matchingTableIds,
@@ -359,7 +362,7 @@ export default function HallFloorPlan({
         <h3 className="mt-3 text-sm font-semibold text-slate-200">Hall Blueprint Ready</h3>
         <p className="mt-1 max-w-md text-xs text-slate-400">
           Upload a family CSV, add families manually, or click{' '}
-          <span className="font-semibold text-amber-300">Load sample data</span> to initialize the
+          <span className="font-semibold text-amber-300">Load guest data</span> to arrange the
           banquet tables.
         </p>
       </div>
@@ -369,6 +372,16 @@ export default function HallFloorPlan({
   return (
     <div className="space-y-3">
       <SeatPipLegend />
+
+      {totalGuests > 0 && seatedCount === 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/25 px-3.5 py-2 text-xs text-amber-100">
+          <span>
+            <strong>{tables.length} empty tables arranged</strong> ({seatedCount}/
+            {totalCapacity || tables.reduce((acc, t) => acc + (t.capacity || 10), 0)} seated) ·{' '}
+            {totalGuests} guests loaded. Press <strong>Run Auto-Solver</strong> to arrange guests.
+          </span>
+        </div>
+      )}
 
       {ZONE_SECTIONS.map((section) => {
         const Icon = section.icon

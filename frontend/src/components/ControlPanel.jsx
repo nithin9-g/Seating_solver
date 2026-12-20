@@ -41,6 +41,8 @@ export default function ControlPanel({
   onRevertDiff,
   busyAction,
   hasData,
+  hasCustomCsv,
+  sourceFileName,
 }) {
   const [copied, setCopied] = useState(false)
   const fileInputRef = useRef(null)
@@ -108,7 +110,7 @@ export default function ControlPanel({
           />
         </div>
         <p className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
-          <span>{hasData ? `${familyCount || 0} families loaded` : 'Unseeded event state'}</span>
+          <span>{hasData ? `${familyCount || 0} families loaded` : 'No guest data loaded'}</span>
           <span className="font-medium text-slate-300">{capacity - totalGuests} buffer</span>
         </p>
 
@@ -165,6 +167,13 @@ export default function ControlPanel({
             </button>
           </div>
 
+          {hasCustomCsv && (
+            <p className="mt-2 truncate text-[10px] text-cyan-300/90" title={sourceFileName || 'Uploaded CSV'}>
+              CSV saved: <span className="font-semibold">{sourceFileName || 'Uploaded CSV'}</span>{' '}
+              (reloads on Load guest data)
+            </p>
+          )}
+
           {onboardingWarnings.length > 0 && (
             <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[10px] text-amber-200">
               {onboardingWarnings.map((w, i) => (
@@ -177,6 +186,27 @@ export default function ControlPanel({
         <div className="mt-2.5 grid grid-cols-1 gap-2">
           <button
             type="button"
+            disabled={!!busyAction}
+            onClick={onRequestSeed}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/75 px-3.5 py-2 text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
+          >
+            {busyAction === 'seed' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Database className="h-3.5 w-3.5 text-amber-300" />
+            )}
+            Load guest data
+          </button>
+
+          {hasData && seated === 0 && (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
+              {totalGuests} guests staged on empty tables ({seated}/{capacity}). Press{' '}
+              <strong>Run Auto-Solver</strong> to arrange guests.
+            </p>
+          )}
+
+          <button
+            type="button"
             disabled={!!busyAction || !hasData}
             onClick={onSolve}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3.5 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition-all hover:from-amber-400 hover:to-orange-400 disabled:opacity-40"
@@ -187,20 +217,6 @@ export default function ControlPanel({
               <Wand2 className="h-4 w-4" />
             )}
             Run Auto-Solver
-          </button>
-
-          <button
-            type="button"
-            disabled={!!busyAction}
-            onClick={onRequestSeed}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2 text-[11px] font-medium text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200 disabled:opacity-50"
-          >
-            {busyAction === 'seed' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Database className="h-3.5 w-3.5 text-slate-400" />
-            )}
-            Load sample data
           </button>
         </div>
       </div>

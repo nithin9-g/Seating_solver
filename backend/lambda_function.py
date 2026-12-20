@@ -4,7 +4,7 @@ HTTP Routes (Lambda Function URL / API Gateway HTTP API / local_server.py):
   GET  /events         - List saved events (eventId, name, tableCount, seatsPerTable, seatedCount, harmonyScore)
   POST /events         - Create a new event with proportionally distributed zones
   GET  /state          - Fetch full event state (guests, tables, metrics, lastDiff)
-  POST /seed           - Load 385 Indian wedding guests (honoring event table capacity)
+  POST /seed           - Reload uploaded CSV (or 385-guest dataset for shaadi-2026) onto empty tables
   POST /solve          - Run Hybrid Solver (FULL or LATE_RSVP mode)
   POST /parse-rsvp     - Preview structured extraction of a WhatsApp RSVP message
   POST /late-rsvp      - Parse RSVP (or accept confirmed parsed override) -> minimal-disruption re-solve
@@ -13,7 +13,7 @@ HTTP Routes (Lambda Function URL / API Gateway HTTP API / local_server.py):
   POST /revert-diff    - One-click revert of the most recent solve / late-RSVP re-solve
   POST /toggle-lock    - Lock or unlock a table (protects from future re-solves)
   POST /convert-zone   - Convert a table to warm_zone (portable heater) / accessible / stage_view
-  POST /import-csv     - Replace event with family-level CSV or JSON rows and run FULL solve
+  POST /import-csv     - Replace event with family-level CSV or JSON rows onto empty tables (0/capacity)
   POST /add-family     - Append a single family row (FULL if unseated, else LATE_RSVP re-solve)
   OPTIONS *            - CORS preflight
 
@@ -100,18 +100,94 @@ def _enrich_state_response(state: dict[str, Any]) -> dict[str, Any]:
     if not out.get("name"):
         ev_id = str(out.get("eventId") or DEFAULT_EVENT_ID)
         out["name"] = "Shaadi 2026" if ev_id == DEFAULT_EVENT_ID else ev_id
+    source_rows = out.pop("sourceGuestRows", None)
+    out["hasCustomCsv"] = bool(source_rows)
+    if not out["hasCustomCsv"]:
+        out["sourceFileName"] = None
     out["storageBackend"] = store.backend_name
     return out
 
 
-def _reset_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    reset: list[dict[str, Any]] = []
-    for t in tables:
-        nt = copy.deepcopy(t)
-        nt["seat_guest_ids"] = []
-        nt["is_locked"] = False
-        reset.append(nt)
-    return reset
+def _source_meta_from(state: dict[str, Any] | None) -> dict[str, Any]:
+    st = state or {}
+    return {
+        "sourceGuestRows": st.get("sourceGuestRows"),
+        "sourceFileName": st.get("sourceFileName"),
+    }
+
+
+def _rebuild_empty_tables(
+    existing_tables: list[dict[str, Any]],
+    fallback_state: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Build fresh empty tables honoring an event's configured layout and zone distribution."""
+    if existing_tables:
+        seats_per_table = int(existing_tables[0].get("capacity", 10))
+        return build_tables(table_count=len(existing_tables), seats_per_table=seats_per_table)
+    fb = fallback_state or {}
+    if int(fb.get("tableCount") or 0) > 0:
+        return build_tables(
+            table_count=int(fb["tableCount"]),
+            seats_per_table=int(fb.get("seatsPerTable") or 10),
+        )
+    return build_tables()
+
+
+def _prepare_unseated_guest_state(
+    *,
+    event_id: str,
+    existing_state: dict[str, Any],
+    guests: list[dict[str, Any]],
+    diff_mode: str,
+    source_guest_rows: list[dict[str, Any]] | None,
+    source_file_name: str | None,
+    import_summary: dict[str, Any] | None = None,
+    split_blocks_info: list[dict[str, Any]] | None = None,
+    capacity_label: str = "guest list",
+) -> dict[str, Any]:
+    """Reset event tables to clean empty zones and stage unseated guests ready for Auto-Solver."""
+    existing_tables = existing_state.get("tables") or []
+    tables = _rebuild_empty_tables(existing_tables, existing_state)
+    total_capacity = sum(int(t.get("capacity", 10)) for t in tables)
+    if len(guests) > total_capacity:
+        seats_per_table = int(tables[0].get("capacity", 10)) if tables else 10
+        raise ValueError(
+            f"Capacity exceeded: {capacity_label} has {len(guests)} guests, "
+            f"which exceeds this event's {total_capacity}-seat capacity "
+            f"({len(tables)} tables × {seats_per_table} seats)."
+        )
+
+    meta = _table_meta_from(tables, existing_state)
+    metrics = evaluate_plan(guests=guests, tables=tables, assignments={}, mode="FULL")
+    metrics["lastResolveMoves"] = 0
+    metrics["lastResolveAdded"] = 0
+    if split_blocks_info is not None:
+        metrics["splitBlocksInfo"] = split_blocks_info
+
+    last_diff: dict[str, Any] = {
+        "mode": diff_mode,
+        "moved_guests": [],
+        "newly_seated": [],
+        "modified_table_ids": [],
+        "rsvp_message": "",
+        "parsed_summary": None,
+        "timestamp": utc_now_iso(),
+    }
+    if import_summary is not None:
+        last_diff["import_summary"] = import_summary
+
+    return {
+        "eventId": event_id,
+        **meta,
+        "sourceGuestRows": source_guest_rows,
+        "sourceFileName": source_file_name,
+        "guests": guests,
+        "tables": tables,
+        "assignments": {},
+        "metrics": metrics,
+        "previousSnapshot": None,
+        "lastDiff": last_diff,
+    }
 
 
 def _table_meta_from(tables: list[dict[str, Any]], fallback_state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -184,6 +260,8 @@ def _create_event(payload: dict[str, Any]) -> dict[str, Any]:
         "name": name,
         "tableCount": len(tables),
         "seatsPerTable": seats_per_table,
+        "sourceGuestRows": None,
+        "sourceFileName": None,
         "guests": [],
         "tables": tables,
         "assignments": {},
@@ -275,53 +353,58 @@ def _apply_symmetric_rivals(
 def _run_seed(event_id: str) -> dict[str, Any]:
     store = get_store()
     existing_state = store.get_state(event_id)
-    seed_tables, guests = generate_seed_data()
-    existing_tables = existing_state.get("tables") or []
-    if existing_tables:
-        tables = _reset_tables(existing_tables)
-        total_capacity = sum(int(t.get("capacity", 10)) for t in tables)
-        if len(guests) > total_capacity:
-            seats_per_table = int(tables[0].get("capacity", 10))
-            raise ValueError(
-                f"Capacity exceeded: sample dataset has {len(guests)} guests, "
-                f"which exceeds this event's {total_capacity}-seat capacity "
-                f"({len(tables)} tables × {seats_per_table} seats)."
-            )
-    else:
-        tables = seed_tables
+    source_rows = existing_state.get("sourceGuestRows")
 
-    meta = _table_meta_from(tables, existing_state)
-    metrics = evaluate_plan(guests=guests, tables=tables, assignments={}, mode="FULL")
-    metrics["lastResolveMoves"] = 0
-    metrics["lastResolveAdded"] = 0
-    metrics["splitBlocksInfo"] = [
-        {
-            "family_id": "FAM-01",
-            "family_name": "Patel",
-            "original_size": 12,
-            "sub_blocks": 2,
+    if isinstance(source_rows, list) and len(source_rows) > 0:
+        normalized_rows = validate_family_rows(source_rows)
+        expanded = expand_family_rows(normalized_rows, existing_guests=[], source_label="CSV Import")
+        source_file_name = existing_state.get("sourceFileName") or "Uploaded CSV"
+        import_summary = {
+            "families_count": expanded["families_added"],
+            "guests_count": expanded["guests_added"],
+            "warnings": expanded["warnings"],
         }
-    ]
-    state = {
-        "eventId": event_id,
-        **meta,
-        "guests": guests,
-        "tables": tables,
-        "assignments": {},
-        "metrics": metrics,
-        "previousSnapshot": None,
-        "lastDiff": {
-            "mode": "SEED",
-            "moved_guests": [],
-            "newly_seated": [],
-            "modified_table_ids": [],
-            "rsvp_message": "",
-            "parsed_summary": None,
-            "timestamp": utc_now_iso(),
-        },
-    }
+        state = _prepare_unseated_guest_state(
+            event_id=event_id,
+            existing_state=existing_state,
+            guests=expanded["all_guests"],
+            diff_mode="LOAD_CSV",
+            source_guest_rows=normalized_rows,
+            source_file_name=source_file_name,
+            import_summary=import_summary,
+            capacity_label="imported guest list",
+        )
+        saved = store.save_state(state, force=True)
+        enriched = _enrich_state_response(saved)
+        enriched["dataSource"] = "csv"
+        enriched["importSummary"] = import_summary
+        return enriched
+
+    if event_id != DEFAULT_EVENT_ID:
+        raise ValueError("Guest data is not uploaded for this event. Upload a CSV file first.")
+
+    _, guests = generate_seed_data()
+    state = _prepare_unseated_guest_state(
+        event_id=event_id,
+        existing_state=existing_state,
+        guests=guests,
+        diff_mode="SEED",
+        source_guest_rows=None,
+        source_file_name=None,
+        split_blocks_info=[
+            {
+                "family_id": "FAM-01",
+                "family_name": "Patel",
+                "original_size": 12,
+                "sub_blocks": 2,
+            }
+        ],
+        capacity_label="sample dataset",
+    )
     saved = store.save_state(state, force=True)
-    return _enrich_state_response(saved)
+    enriched = _enrich_state_response(saved)
+    enriched["dataSource"] = "sample"
+    return enriched
 
 
 def _validate_step(payload: dict[str, Any]) -> dict[str, Any]:
@@ -334,7 +417,7 @@ def _validate_step(payload: dict[str, Any]) -> dict[str, Any]:
     guests = copy.deepcopy(state.get("guests", []))
     tables = copy.deepcopy(state.get("tables", []))
     if not tables or not guests:
-        raise ValueError("No seeded event data found. Load the sample wedding guests first.")
+        raise ValueError("No guest data found. Load guest data or upload a CSV first.")
 
     prev_guest_ids = [g["guestId"] for g in guests]
     prev_assignments = copy.deepcopy(state.get("assignments", {}))
@@ -371,6 +454,7 @@ def _validate_step(payload: dict[str, Any]) -> dict[str, Any]:
         "action": "optimize",
         "eventId": event_id,
         **_table_meta_from(tables, state),
+        **_source_meta_from(state),
         "mode": mode,
         "expectedVersion": int(state.get("version", 0)),
         "guests": guests,
@@ -411,6 +495,7 @@ def _optimize_step(payload: dict[str, Any]) -> dict[str, Any]:
         "action": "persist",
         "eventId": _event_id_from(payload),
         **_table_meta_from(result["tables"], payload),
+        **_source_meta_from(payload),
         "mode": mode,
         "expectedVersion": int(payload.get("expectedVersion", 0)),
         "guests": result["guests"],
@@ -439,6 +524,7 @@ def _persist_step(payload: dict[str, Any]) -> dict[str, Any]:
     state_to_save = {
         "eventId": _event_id_from(payload),
         **_table_meta_from(payload["tables"], payload),
+        **_source_meta_from(payload),
         "guests": payload["guests"],
         "tables": payload["tables"],
         "assignments": payload["assignments"],
@@ -805,51 +891,28 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
                 return _response(400, {"error": "Provide either a 'csv' string or a 'families' array."})
 
             existing_state = store.get_state(event_id)
-            existing_tables = existing_state.get("tables") or []
-            tables = _reset_tables(existing_tables) if existing_tables else build_tables()
-            total_capacity = sum(int(t.get("capacity", 10)) for t in tables)
             expanded = expand_family_rows(normalized_rows, existing_guests=[], source_label="CSV Import")
             guests = expanded["all_guests"]
-
-            if len(guests) > total_capacity:
-                return _response(
-                    400,
-                    {
-                        "error": (
-                            f"Capacity exceeded: imported guest list has {len(guests)} guests, "
-                            f"which exceeds the {total_capacity}-seat venue capacity."
-                        )
-                    },
-                )
-
-            result = solve_seating(guests=guests, tables=tables, current_assignments={}, mode="FULL")
+            file_name = re.sub(r"\s+", " ", str(payload.get("fileName") or "").strip())[:120] or "Uploaded CSV"
             import_summary = {
                 "families_count": expanded["families_added"],
                 "guests_count": expanded["guests_added"],
                 "warnings": expanded["warnings"],
             }
-            state_to_save = {
-                "eventId": event_id,
-                **_table_meta_from(result["tables"], existing_state),
-                "guests": result["guests"],
-                "tables": result["tables"],
-                "assignments": result["assignments"],
-                "metrics": result["metrics"],
-                "previousSnapshot": None,
-                "lastDiff": {
-                    "mode": "CSV_IMPORT",
-                    "moved_guests": [],
-                    "newly_seated": [],
-                    "modified_table_ids": [],
-                    "rsvp_message": "",
-                    "parsed_summary": None,
-                    "import_summary": import_summary,
-                    "timestamp": utc_now_iso(),
-                },
-            }
-            # Replace guest list cleanly (fresh slate, clears old locks/assignments) while bumping version
+            state_to_save = _prepare_unseated_guest_state(
+                event_id=event_id,
+                existing_state=existing_state,
+                guests=guests,
+                diff_mode="CSV_IMPORT",
+                source_guest_rows=normalized_rows,
+                source_file_name=file_name,
+                import_summary=import_summary,
+                capacity_label="imported guest list",
+            )
+            # Replace guest list cleanly onto empty tables (0/capacity) ready for Run Auto-Solver
             saved = store.save_state(state_to_save, force=True)
             enriched = _enrich_state_response(saved)
+            enriched["dataSource"] = "csv"
             enriched["importSummary"] = import_summary
             return _response(200, enriched)
 
@@ -914,6 +977,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             next_state = {
                 "eventId": event_id,
                 **_table_meta_from(result["tables"], state),
+                **_source_meta_from(state),
                 "guests": result["guests"],
                 "tables": result["tables"],
                 "assignments": result["assignments"],

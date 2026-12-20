@@ -151,20 +151,24 @@ export default function App() {
     }
   }, [])
 
-  const resetViewStateForEventSwitch = useCallback(() => {
+  const resetFloorPlanView = useCallback(() => {
     setUndoStack([])
     setRedoStack([])
     setPendingMove(null)
     setSelectedTableId(null)
     setSearchQuery('')
     setActiveFilter('all')
-    setRsvpMessage('')
     setParsedPreview(null)
     setDiffOpen(false)
+  }, [])
+
+  const resetViewStateForEventSwitch = useCallback(() => {
+    resetFloorPlanView()
+    setRsvpMessage('')
     setConfirmSeedOpen(false)
     setError('')
     setIsConflictError(false)
-  }, [])
+  }, [resetFloorPlanView])
 
   const fetchState = useCallback(
     async (targetEventId = activeEventId) => {
@@ -390,20 +394,25 @@ export default function App() {
   )
 
   const handleRequestSeed = () => {
+    if (!state?.hasCustomCsv && activeEventId !== DEFAULT_EVENT_ID) {
+      handleConfirmSeed()
+      return
+    }
     if (guests.length > 0) setConfirmSeedOpen(true)
     else handleConfirmSeed()
   }
 
   const handleConfirmSeed = async () => {
     setConfirmSeedOpen(false)
-    setUndoStack([])
-    setRedoStack([])
-    setPendingMove(null)
-    await runAction(
+    const nextState = await runAction(
       'seed',
       () => api.seedEvent(activeEventId),
-      (s) => `Loaded sample data (${s.metrics.totalGuests} guests across ${s.tables.length} tables).`,
+      (s) =>
+        s.dataSource === 'csv'
+          ? `Reloaded ${s.sourceFileName || 'CSV guest data'} (${s.metrics.totalGuests} guests) onto ${s.tables.length} empty tables (${s.metrics.seatedCount}/${s.metrics.totalCapacity}) — press Run Auto-Solver to arrange guests.`
+          : `Loaded guest data (${s.metrics.totalGuests} guests) onto ${s.tables.length} empty tables (${s.metrics.seatedCount}/${s.metrics.totalCapacity}) — press Run Auto-Solver to arrange guests.`,
     )
+    if (nextState) resetFloorPlanView()
   }
 
   const handleSolve = () =>
@@ -649,23 +658,21 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [pendingMove, handleUndo, handleRedo])
 
-  const handleImportCsv = async (csvText) => {
+  const handleImportCsv = async (csvText, fileName = null) => {
     setBusyAction('csv')
     setError('')
     setIsConflictError(false)
     try {
-      const nextState = await api.importCsv(csvText, activeEventId)
+      const nextState = await api.importCsv(csvText, activeEventId, fileName)
       setState(nextState)
       syncEventSummary(nextState)
-      setActiveFilter('all')
-      setSearchQuery('')
-      setUndoStack([])
-      setRedoStack([])
+      resetFloorPlanView()
       const summary = nextState.importSummary || {}
       const warnSuffix =
         summary.warnings?.length > 0 ? ` (${summary.warnings.length} rival warning(s))` : ''
+      const sourceLabel = nextState.sourceFileName || fileName || 'CSV'
       showToast(
-        `Imported ${summary.families_count ?? 0} families (${summary.guests_count ?? 0} guests)${warnSuffix}.`,
+        `Loaded ${summary.families_count ?? 0} families (${summary.guests_count ?? 0} guests) from ${sourceLabel} onto empty tables (${nextState.metrics.seatedCount}/${nextState.metrics.totalCapacity}) — press Run Auto-Solver to arrange guests${warnSuffix}.`,
       )
     } catch (err) {
       handleApiError(err)
@@ -983,6 +990,9 @@ export default function App() {
                 <HallFloorPlan
                   tables={tables}
                   guestsById={guestsById}
+                  totalGuests={guests.length}
+                  seatedCount={metrics.seatedCount ?? 0}
+                  totalCapacity={eventCapacity}
                   modifiedTableIds={modifiedTableIds}
                   searchQuery={searchQuery}
                   matchingTableIds={matchingTableIds}
@@ -1018,12 +1028,14 @@ export default function App() {
               onRevertDiff={handleRevertDiff}
               busyAction={busyAction}
               hasData={tables.length > 0 && guests.length > 0}
+              hasCustomCsv={Boolean(state?.hasCustomCsv)}
+              sourceFileName={state?.sourceFileName || ''}
             />
           </div>
         </main>
       </div>
 
-      {/* Confirm Load Sample Data Modal */}
+      {/* Confirm Load Guest Data Modal */}
       {confirmSeedOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
@@ -1038,10 +1050,27 @@ export default function App() {
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-50">Replace with sample data?</h3>
+                <h3 className="text-sm font-bold text-slate-50">
+                  {state?.hasCustomCsv
+                    ? 'Reload guest data from CSV?'
+                    : 'Load Shaadi 2026 guest data?'}
+                </h3>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  This will replace your current <strong>{guests.length} guests</strong>, table locks,
-                  and seating layout with the built-in 385-guest sample wedding dataset.
+                  {state?.hasCustomCsv ? (
+                    <>
+                      This will clear current seating and table locks, reset all tables to empty (
+                      <strong>0/{eventCapacity}</strong>), and reload{' '}
+                      <strong>{state.sourceFileName || 'your uploaded CSV'}</strong> ready for{' '}
+                      <strong>Run Auto-Solver</strong>.
+                    </>
+                  ) : (
+                    <>
+                      This will replace your current <strong>{guests.length} guests</strong> and
+                      table locks, arrange empty tables (<strong>0/{eventCapacity}</strong>), and
+                      load the built-in 385-guest dataset ready for{' '}
+                      <strong>Run Auto-Solver</strong>.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -1059,7 +1088,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
               >
                 <Database className="h-3.5 w-3.5" />
-                Load sample data
+                Load guest data
               </button>
             </div>
           </div>

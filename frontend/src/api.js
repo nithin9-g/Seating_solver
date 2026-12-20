@@ -86,10 +86,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(withEventId({ tableId, zone }, eventId)),
     }),
-  importCsv: (csvText, eventId = null) =>
+  importCsv: (csvText, eventId = null, fileName = null) =>
     request('/import-csv', {
       method: 'POST',
-      body: JSON.stringify(withEventId({ csv: csvText }, eventId)),
+      body: JSON.stringify(
+        withEventId(fileName ? { csv: csvText, fileName } : { csv: csvText }, eventId),
+      ),
     }),
   addFamily: (family, eventId = null) =>
     request('/add-family', {
