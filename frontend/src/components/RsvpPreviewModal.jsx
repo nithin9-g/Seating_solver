@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   X,
   ScanSearch,
@@ -68,6 +68,13 @@ export default function RsvpPreviewModal({
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [familyFilter, setFamilyFilter] = useState('')
   const [localError, setLocalError] = useState('')
+  const dropdownPanelRef = useRef(null)
+
+  useEffect(() => {
+    if (dropdownOpen && dropdownPanelRef.current) {
+      dropdownPanelRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [dropdownOpen])
 
   useEffect(() => {
     if (isOpen && parsedData) {
@@ -278,7 +285,10 @@ export default function RsvpPreviewModal({
             )}
 
             {dropdownOpen && (
-              <div className="mt-1.5 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl">
+              <div
+                ref={dropdownPanelRef}
+                className="mt-1.5 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl"
+              >
                 <input
                   type="text"
                   value={familyFilter}
@@ -286,7 +296,7 @@ export default function RsvpPreviewModal({
                   placeholder="Filter existing families..."
                   className="mb-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none"
                 />
-                <div className="max-h-36 space-y-0.5 overflow-y-auto">
+                <div className="max-h-48 space-y-0.5 overflow-y-auto pr-1">
                   {filteredFamilies.map((name) => {
                     const checked = avoidFamilies.includes(name)
                     return (

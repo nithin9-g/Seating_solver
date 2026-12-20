@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   X,
   Users,
@@ -73,6 +73,7 @@ export default function AddFamilyModal({
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [familySearch, setFamilySearch] = useState('')
   const [localError, setLocalError] = useState('')
+  const dropdownPanelRef = useRef(null)
 
   useEffect(() => {
     if (isOpen) {
@@ -87,6 +88,12 @@ export default function AddFamilyModal({
       setLocalError('')
     }
   }, [isOpen])
+
+  useEffect(() => {
+    if (dropdownOpen && dropdownPanelRef.current) {
+      dropdownPanelRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [dropdownOpen])
 
   const filteredFamilies = useMemo(() => {
     const q = familySearch.trim().toLowerCase()
@@ -136,10 +143,10 @@ export default function AddFamilyModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d111b] shadow-2xl shadow-black/60"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d111b] shadow-2xl shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-900/70 px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-800 bg-slate-900/70 px-5 py-4">
           <div>
             <h3 className="flex items-center gap-2 text-base font-bold text-slate-50">
               <Users className="h-4 w-4 text-amber-400" />
@@ -161,7 +168,7 @@ export default function AddFamilyModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 px-5 py-4">
+        <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {localError && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
               {localError}
@@ -289,7 +296,10 @@ export default function AddFamilyModal({
             )}
 
             {dropdownOpen && (
-              <div className="absolute left-0 right-0 z-20 mt-1.5 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl">
+              <div
+                ref={dropdownPanelRef}
+                className="mt-1.5 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl"
+              >
                 <input
                   type="text"
                   value={familySearch}
@@ -297,7 +307,7 @@ export default function AddFamilyModal({
                   placeholder="Filter existing families..."
                   className="mb-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none"
                 />
-                <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                <div className="max-h-48 space-y-0.5 overflow-y-auto pr-1">
                   {filteredFamilies.length === 0 ? (
                     <p className="py-3 text-center text-[11px] text-slate-500">
                       No matching families found.
