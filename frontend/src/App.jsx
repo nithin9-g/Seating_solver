@@ -990,9 +990,6 @@ export default function App() {
                 <HallFloorPlan
                   tables={tables}
                   guestsById={guestsById}
-                  totalGuests={guests.length}
-                  seatedCount={metrics.seatedCount ?? 0}
-                  totalCapacity={eventCapacity}
                   modifiedTableIds={modifiedTableIds}
                   searchQuery={searchQuery}
                   matchingTableIds={matchingTableIds}
@@ -1028,8 +1025,6 @@ export default function App() {
               onRevertDiff={handleRevertDiff}
               busyAction={busyAction}
               hasData={tables.length > 0 && guests.length > 0}
-              hasCustomCsv={Boolean(state?.hasCustomCsv)}
-              sourceFileName={state?.sourceFileName || ''}
             />
           </div>
         </main>

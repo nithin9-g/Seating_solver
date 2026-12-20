@@ -41,8 +41,6 @@ export default function ControlPanel({
   onRevertDiff,
   busyAction,
   hasData,
-  hasCustomCsv,
-  sourceFileName,
 }) {
   const [copied, setCopied] = useState(false)
   const fileInputRef = useRef(null)
@@ -167,13 +165,6 @@ export default function ControlPanel({
             </button>
           </div>
 
-          {hasCustomCsv && (
-            <p className="mt-2 truncate text-[10px] text-cyan-300/90" title={sourceFileName || 'Uploaded CSV'}>
-              CSV saved: <span className="font-semibold">{sourceFileName || 'Uploaded CSV'}</span>{' '}
-              (reloads on Load guest data)
-            </p>
-          )}
-
           {onboardingWarnings.length > 0 && (
             <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[10px] text-amber-200">
               {onboardingWarnings.map((w, i) => (
@@ -197,13 +188,6 @@ export default function ControlPanel({
             )}
             Load guest data
           </button>
-
-          {hasData && seated === 0 && (
-            <p className="rounded-lg border border-amber-500/30 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
-              {totalGuests} guests staged on empty tables ({seated}/{capacity}). Press{' '}
-              <strong>Run Auto-Solver</strong> to arrange guests.
-            </p>
-          )}
 
           <button
             type="button"
