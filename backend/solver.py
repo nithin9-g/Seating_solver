@@ -335,7 +335,11 @@ def evaluate_plan(
     penalty_split = extra_family_splits * w["split_family"]
     soft_penalty = penalty_warm + penalty_vip + penalty_split
     max_possible = _compute_max_possible_penalty(guests, mode, w)
-    harmony_score = max(0.0, min(100.0, round(100.0 * (1.0 - soft_penalty / max_possible), 1)))
+    harmony_score = (
+        max(0.0, min(100.0, round(100.0 * (1.0 - soft_penalty / max_possible), 1)))
+        if assignments
+        else 0.0
+    )
 
     # Zone capacity stats
     warm_zone_seats = sum(int(t.get("capacity", TABLE_CAPACITY)) for t in tables if _table_has_tag(t, "warm_zone"))
@@ -352,84 +356,85 @@ def evaluate_plan(
     vip_at_stage = max(0, vip_seated - vip_unstaged)
     wc_at_accessible = max(0, wc_seated - wc_violations)
 
-    # Conflict Alerts (actionable operational recommendations)
+    # Conflict Alerts (actionable operational recommendations once guests are seated)
     conflict_alerts: list[dict[str, Any]] = []
-    if elderly_total > warm_zone_seats or elderly_unwarmed > 0:
-        overflow = max(elderly_total - warm_zone_seats, elderly_unwarmed)
-        # Recommend the unlocked general/non-warm table holding the most elderly guests
-        candidate_tables: list[tuple[int, int, str, str]] = []
-        for t in tables:
-            tid = t["tableId"]
-            if _table_has_tag(t, "warm_zone") or t.get("is_locked"):
-                continue
-            elderly_here = sum(1 for gid in seats_by_table[tid] if guest_by_id[gid].get("elderly"))
-            if elderly_here > 0:
-                is_general = 1 if t.get("zone") == "general" else 0
-                candidate_tables.append((elderly_here, is_general, tid, t.get("name", tid)))
-        candidate_tables.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    if assignments:
+        if elderly_total > warm_zone_seats or elderly_unwarmed > 0:
+            overflow = max(elderly_total - warm_zone_seats, elderly_unwarmed)
+            # Recommend the unlocked general/non-warm table holding the most elderly guests
+            candidate_tables: list[tuple[int, int, str, str]] = []
+            for t in tables:
+                tid = t["tableId"]
+                if _table_has_tag(t, "warm_zone") or t.get("is_locked"):
+                    continue
+                elderly_here = sum(1 for gid in seats_by_table[tid] if guest_by_id[gid].get("elderly"))
+                if elderly_here > 0:
+                    is_general = 1 if t.get("zone") == "general" else 0
+                    candidate_tables.append((elderly_here, is_general, tid, t.get("name", tid)))
+            candidate_tables.sort(key=lambda x: (-x[0], -x[1], x[2]))
 
-        rec_table_id = candidate_tables[0][2] if candidate_tables else None
-        rec_elderly = candidate_tables[0][0] if candidate_tables else 0
+            rec_table_id = candidate_tables[0][2] if candidate_tables else None
+            rec_elderly = candidate_tables[0][0] if candidate_tables else 0
 
-        if not rec_table_id:
-            fallback_gen = next(
-                (t["tableId"] for t in tables if t.get("zone") == "general" and not t.get("is_locked")),
-                None,
+            if not rec_table_id:
+                fallback_gen = next(
+                    (t["tableId"] for t in tables if t.get("zone") == "general" and not t.get("is_locked")),
+                    None,
+                )
+                rec_table_id = fallback_gen
+
+            if rec_table_id:
+                msg = (
+                    f"Warm Zone at capacity ({elderly_total} elderly guests vs {warm_zone_seats} heated seats). "
+                    f"Recommend converting {rec_table_id} to Warm Zone (add portable heater"
+                    + (f" — covers {rec_elderly} elderly guest(s)" if rec_elderly else "")
+                    + ")."
+                )
+            else:
+                msg = (
+                    f"Warm Zone at capacity ({elderly_total} elderly guests vs {warm_zone_seats} heated seats). "
+                    f"No unlocked table available to convert."
+                )
+            conflict_alerts.append(
+                {
+                    "id": "warm-zone-overflow",
+                    "severity": "warning",
+                    "type": "warm_zone_capacity",
+                    "overflowCount": overflow,
+                    "recommendedTableId": rec_table_id,
+                    "elderlyAtRecommended": rec_elderly,
+                    "message": msg,
+                    "actionLabel": f"Convert {rec_table_id} to Warm Zone" if rec_table_id else None,
+                }
             )
-            rec_table_id = fallback_gen
 
-        if rec_table_id:
-            msg = (
-                f"Warm Zone at capacity ({elderly_total} elderly guests vs {warm_zone_seats} heated seats). "
-                f"Recommend converting {rec_table_id} to Warm Zone (add portable heater"
-                + (f" — covers {rec_elderly} elderly guest(s)" if rec_elderly else "")
-                + ")."
+        if wheelchair_total > accessible_seats:
+            conflict_alerts.append(
+                {
+                    "id": "accessible-overflow",
+                    "severity": "error",
+                    "type": "accessible_capacity",
+                    "overflowCount": wheelchair_total - accessible_seats,
+                    "recommendedTableId": None,
+                    "message": (
+                        f"Accessible capacity exceeded ({wheelchair_total} wheelchair guests vs {accessible_seats} accessible seats)."
+                    ),
+                }
             )
-        else:
-            msg = (
-                f"Warm Zone at capacity ({elderly_total} elderly guests vs {warm_zone_seats} heated seats). "
-                f"No unlocked table available to convert."
+
+        if violation_details:
+            conflict_alerts.append(
+                {
+                    "id": "hard-constraint-alert",
+                    "severity": "error",
+                    "type": "hard_violation",
+                    "count": len(violation_details),
+                    "message": (
+                        f"{len(violation_details)} hard constraint conflict(s) detected. "
+                        "Unlock conflicting tables or adjust guest constraints."
+                    ),
+                }
             )
-        conflict_alerts.append(
-            {
-                "id": "warm-zone-overflow",
-                "severity": "warning",
-                "type": "warm_zone_capacity",
-                "overflowCount": overflow,
-                "recommendedTableId": rec_table_id,
-                "elderlyAtRecommended": rec_elderly,
-                "message": msg,
-                "actionLabel": f"Convert {rec_table_id} to Warm Zone" if rec_table_id else None,
-            }
-        )
-
-    if wheelchair_total > accessible_seats:
-        conflict_alerts.append(
-            {
-                "id": "accessible-overflow",
-                "severity": "error",
-                "type": "accessible_capacity",
-                "overflowCount": wheelchair_total - accessible_seats,
-                "recommendedTableId": None,
-                "message": (
-                    f"Accessible capacity exceeded ({wheelchair_total} wheelchair guests vs {accessible_seats} accessible seats)."
-                ),
-            }
-        )
-
-    if violation_details:
-        conflict_alerts.append(
-            {
-                "id": "hard-constraint-alert",
-                "severity": "error",
-                "type": "hard_violation",
-                "count": len(violation_details),
-                "message": (
-                    f"{len(violation_details)} hard constraint conflict(s) detected. "
-                    "Unlock conflicting tables or adjust guest constraints."
-                ),
-            }
-        )
 
     soft_alerts = elderly_unwarmed + vip_unstaged + extra_family_splits
 

@@ -689,6 +689,46 @@ class ShaadiSeatingTests(unittest.TestCase):
         self.assertEqual(s_default_reload["metrics"]["seatedCount"], 0)
         self.assertEqual(s_default_reload["metrics"]["totalCapacity"], 400)
 
+    def test_no_conflict_alerts_when_unseated_even_if_zone_capacity_tight(self) -> None:
+        # 30 tables x 5 seats = 150 seats (25 warm_zone seats) with 34 elderly guests
+        r_ev = lambda_handler(_http_event("POST", "/events", {
+            "name": "Tight Warm Hall",
+            "tableCount": 30,
+            "seatsPerTable": 5,
+        }))
+        self.assertEqual(r_ev["statusCode"], 201, r_ev["body"])
+        ev_id = json.loads(r_ev["body"])["eventId"]
+
+        tight_csv = "\n".join([
+            "family_name,total_guests,elderly_count,wheelchair_count,is_vip,avoid_families",
+            "Elders A,18,18,0,false,",
+            "Elders B,16,16,0,false,",
+        ])
+        r_imp = lambda_handler(_http_event("POST", "/import-csv", {
+            "eventId": ev_id,
+            "csv": tight_csv,
+            "fileName": "elders.csv",
+        }))
+        self.assertEqual(r_imp["statusCode"], 200, r_imp["body"])
+        staged = json.loads(r_imp["body"])
+        self.assertEqual(staged["metrics"]["seatedCount"], 0)
+        self.assertEqual(staged["metrics"]["harmonyScore"], 0.0)
+        self.assertEqual(staged["metrics"]["conflictAlerts"], [])
+
+        # Reloading guest data also keeps conflictAlerts empty until Auto-Solver runs
+        r_reload = lambda_handler(_http_event("POST", "/seed", {"eventId": ev_id}))
+        self.assertEqual(r_reload["statusCode"], 200, r_reload["body"])
+        reloaded = json.loads(r_reload["body"])
+        self.assertEqual(reloaded["metrics"]["seatedCount"], 0)
+        self.assertEqual(reloaded["metrics"]["conflictAlerts"], [])
+
+        # Once Auto-Solver runs, warm_zone_capacity alert fires accurately
+        r_solve = lambda_handler(_http_event("POST", "/solve", {"eventId": ev_id, "mode": "FULL"}))
+        self.assertEqual(r_solve["statusCode"], 200, r_solve["body"])
+        solved = json.loads(r_solve["body"])
+        self.assertEqual(solved["metrics"]["seatedCount"], 34)
+        self.assertTrue(any(a["type"] == "warm_zone_capacity" for a in solved["metrics"]["conflictAlerts"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,10 +50,10 @@ export default function ControlPanel({
   const capacity = m.totalCapacity ?? 0
   const fillPct = capacity > 0 ? Math.min(100, Math.round((Math.max(seated, totalGuests) / capacity) * 100)) : 0
 
-  const conflictAlerts = m.conflictAlerts || []
+  const conflictAlerts = seated > 0 ? m.conflictAlerts || [] : []
   const movedGuests = lastDiff?.moved_guests || []
   const newlySeated = lastDiff?.newly_seated || []
-  const violationDetails = m.violationDetails || []
+  const violationDetails = seated > 0 ? m.violationDetails || [] : []
   const onboardingWarnings =
     lastDiff?.import_summary?.warnings || lastDiff?.added_family?.warnings || []
 

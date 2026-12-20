@@ -281,6 +281,7 @@ export default function App() {
   }, [metrics])
 
   const recommendedHeaterTableId = useMemo(() => {
+    if ((metrics?.seatedCount ?? 0) === 0) return null
     const warmAlert = (metrics?.conflictAlerts || []).find(
       (a) => a.type === 'warm_zone_capacity' && a.recommendedTableId,
     )

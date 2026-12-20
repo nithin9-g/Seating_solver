@@ -71,7 +71,7 @@ export default function MetricsBar({ metrics, canOpenDiff, onOpenDiff }) {
   const softAlerts = m.softAlerts ?? 0
   const moves = m.lastResolveMoves ?? 0
   const added = m.lastResolveAdded ?? 0
-  const conflictCount = (m.conflictAlerts || []).length
+  const conflictCount = seated > 0 ? (m.conflictAlerts || []).length : 0
 
   const elderlyTotal = m.elderlyCount || 0
   const elderlyAtWarm = m.elderlyAtWarm ?? Math.max(0, elderlyTotal - (m.elderlyUnwarmed || 0))
@@ -123,9 +123,11 @@ export default function MetricsBar({ metrics, canOpenDiff, onOpenDiff }) {
         label="Soft Alerts"
         value={softAlerts}
         sub={
-          conflictCount > 0
-            ? `${conflictCount} action alert(s) active`
-            : `${m.splitFamilies || 0} split · ${m.vipUnstaged || 0} VIP unstaged`
+          seated === 0
+            ? 'Run Auto-Solver to evaluate'
+            : conflictCount > 0
+              ? `${conflictCount} action alert(s) active`
+              : `${m.splitFamilies || 0} split · ${m.vipUnstaged || 0} VIP unstaged`
         }
         tooltip={`Elders outside warm zone: ${m.elderlyUnwarmed || 0}. VIPs outside stage view: ${m.vipUnstaged || 0}. Extra family table splits (beyond minimum needed for >10 clans): ${m.extraFamilySplits || 0}.`}
         icon={AlertTriangle}
